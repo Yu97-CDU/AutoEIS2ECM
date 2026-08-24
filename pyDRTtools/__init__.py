@@ -1,42 +1,33 @@
-__authors__ = 'Francesco Ciucci, Adeleke Maradesa'
-
-__date__ = '29th June., 2024'
-
-import os
-# print(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-print(f"Initializing pyDRTtools from {os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))}")
+# AutoEIS2ECM modification notice
+# Modifications copyright (c) 2026 Jiang Yu
+# Modified and maintained by: Jiang Yu <jiangyu@cdu.edu.cn>
+# Based on pyDRTtools: https://github.com/ciuccislab/pyDRTtools
+# Upstream attribution and license notices are retained in this distribution.
 
 from . import basics
-from.  import nearest_PD
+from . import drt_constraints
+from . import ecm_fitting
+from . import ecm_model
+from . import kk_validation
+from . import lambda_analysis
+from . import metrics
+from . import nearest_PD
 from . import parameter_selection
 from . import peak_analysis
+from . import peak_extraction
 from . import runs
-
-
-
-modules = [
-    "basics", 
-    "nearest_PD",
-    "parameter_selection",
-    "peak_analysis", 
-    "runs"
-]
-
-for module in modules:
-    try:
-        __import__(f"pyDRTtools.{module}", fromlist=[''])
-        print(f"Imported {module}")
-    except ImportError as e:
-        print(f"Failed to import {module}: {e}")
-
-
 
 __all__ = [
     'basics',
+    'drt_constraints',
+    'ecm_fitting',
+    'ecm_model',
+    'kk_validation',
+    'lambda_analysis',
+    'metrics',
     'parameter_selection',
     'peak_analysis',
+    'peak_extraction',
     'runs',
     'nearest_PD'
 ]
-
-print(f"Contents of pyDRTtools package: {__all__}")

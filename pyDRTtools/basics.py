@@ -1,4 +1,10 @@
 # -*- coding: utf-8 -*-
+# AutoEIS2ECM modification notice
+# Modifications copyright (c) 2026 Jiang Yu
+# Modified and maintained by: Jiang Yu <jiangyu@cdu.edu.cn>
+# Based on pyDRTtools: https://github.com/ciuccislab/pyDRTtools
+# Original author metadata below is retained unchanged.
+
 __authors__ = 'Francesco Ciucci, Ting Hei Wan, Baptiste Py, Adeleke Maradesa'
 
 __date__ = '10th April 2024'
@@ -18,7 +24,7 @@ from scipy.optimize import minimize
 from . import parameter_selection as param
 
 """
-This file stores all the functions that are shared by all three DRT methods, i.e., simple, Bayesian, and Bayesian Hilbert Transform.
+This file stores shared numerical functions for DRT matrix assembly, regularization, and reconstruction.
 References: 
     [1] T. H. Wan, M. Saccoccio, C. Chen, F. Ciucci, Influence of the discretization methods on the distribution of relaxation times deconvolution: Implementing radial basis functions with DRTtools, Electrochimica Acta. 184 (2015) 483-499.
     [2] M. Saccoccio, T. H. Wan, C. Chen,F. Ciucci, Optimal regularization in distribution of relaxation times applied to electrochemical impedance spectroscopy: Ridge and lasso regression methods - A theoretical and experimental study, Electrochimica Acta. 147 (2014) 470-482.
@@ -135,7 +141,7 @@ def compute_epsilon(freq, coeff, rbf_type, shape_control):
         epsilon = coeff
     
     return epsilon
-    
+
 
 # Approximation matrix of the DRT for the real and imaginary parts of the EIS data
 
@@ -219,7 +225,7 @@ def inner_prod_rbf_2(freq_n, freq_m, epsilon, rbf_type):
         
         # compute derivative
         delta = 1E-4
-        sqr_drbf_dy = lambda y: 1/(delta^2)*(rbf_n(y+delta)-2*rbf_n(y)+rbf_n(y-delta))*1/(delta^2)*(rbf_m(y+delta)-2*rbf_m(y)+rbf_m(y-delta))
+        sqr_drbf_dy = lambda y: 1/(delta**2)*(rbf_n(y+delta)-2*rbf_n(y)+rbf_n(y-delta))*1/(delta**2)*(rbf_m(y+delta)-2*rbf_m(y)+rbf_m(y-delta))
         
         # Matlab code: out_IP = integral(@(y) sqr_drbf_dy(y),-Inf,Inf);    
         out_val = integrate.quad(sqr_drbf_dy, -50, 50, epsabs=1E-9, epsrel=1E-9)
@@ -293,6 +299,43 @@ def gamma_to_x(gamma_vec, tau_vec, epsilon, rbf_type):
     return x_vec
 
 
+def assemble_gamma_mapping(tau_map_vec, tau_vec, epsilon, rbf_type):
+    """Return the linear map from RBF coefficients to reconstructed gamma.
+
+    Keeping this map explicit lets the QP constrain the *displayed* DRT rather
+    than only its expansion coefficients.  This is important for localized
+    signed DRT because a negative long-tau RBF has non-zero tails.
+    """
+    tau_map_vec = np.asarray(tau_map_vec, dtype=float).reshape(-1)
+    tau_vec = np.asarray(tau_vec, dtype=float).reshape(-1)
+
+    if rbf_type == 'PWL':
+        if tau_map_vec.size != tau_vec.size or not np.allclose(tau_map_vec, tau_vec):
+            raise ValueError("PWL gamma mapping requires tau_map_vec to equal tau_vec")
+        return np.eye(tau_vec.size)
+
+    rbf_switch = {
+                'Gaussian': lambda x: exp(-(epsilon*x)**2),
+                'C0 Matern': lambda x: exp(-abs(epsilon*x)),
+                'C2 Matern': lambda x: exp(-abs(epsilon*x))*(1+abs(epsilon*x)),
+                'C4 Matern': lambda x: 1/3*exp(-abs(epsilon*x))*(3+3*abs(epsilon*x)+abs(epsilon*x)**2),
+                'C6 Matern': lambda x: 1/15*exp(-abs(epsilon*x))*(15+15*abs(epsilon*x)+6*abs(epsilon*x)**2+abs(epsilon*x)**3),
+                'Inverse Quadratic': lambda x: 1/(1+(epsilon*x)**2),
+                'Inverse Quadric': lambda x: 1/sqrt(1+(epsilon*x)**2),
+                'Cauchy': lambda x: 1/(1+abs(epsilon*x))
+                }
+    rbf = rbf_switch.get(rbf_type)
+    if rbf is None:
+        raise ValueError(f"Unknown RBF type: {rbf_type}")
+
+    B = np.zeros([tau_map_vec.size, tau_vec.size])
+    for p in range(tau_map_vec.size):
+        for q in range(tau_vec.size):
+            delta_log_tau = log(tau_map_vec[p])-log(tau_vec[q])
+            B[p, q] = rbf(delta_log_tau)
+    return B
+
+
 def x_to_gamma(x_vec, tau_map_vec, tau_vec, epsilon, rbf_type): 
     
     """  
@@ -312,30 +355,7 @@ def x_to_gamma(x_vec, tau_map_vec, tau_vec, epsilon, rbf_type):
         out_tau_vec = tau_vec    
 
     else:
-        rbf_switch = {
-                    'Gaussian': lambda x: exp(-(epsilon*x)**2),
-                    'C0 Matern': lambda x: exp(-abs(epsilon*x)),
-                    'C2 Matern': lambda x: exp(-abs(epsilon*x))*(1+abs(epsilon*x)),
-                    'C4 Matern': lambda x: 1/3*exp(-abs(epsilon*x))*(3+3*abs(epsilon*x)+abs(epsilon*x)**2),
-                    'C6 Matern': lambda x: 1/15*exp(-abs(epsilon*x))*(15+15*abs(epsilon*x)+6*abs(epsilon*x)**2+abs(epsilon*x)**3),
-                    'Inverse Quadratic': lambda x: 1/(1+(epsilon*x)**2),
-                    'Inverse Quadric': lambda x: 1/sqrt(1+(epsilon*x)**2),
-                    'Cauchy': lambda x: 1/(1+abs(epsilon*x))
-                    }
-        
-        rbf = rbf_switch.get(rbf_type)
-        
-        N_taus = tau_vec.size
-        N_tau_map = tau_map_vec.size
-        gamma_vec = np.zeros([N_tau_map, 1])
-
-        B = np.zeros([N_tau_map, N_taus])
-        
-        for p in range(0, N_tau_map):
-            for q in range(0, N_taus):
-                delta_log_tau = log(tau_map_vec[p])-log(tau_vec[q])
-                B[p,q] = rbf(delta_log_tau)              
-                
+        B = assemble_gamma_mapping(tau_map_vec, tau_vec, epsilon, rbf_type)
         gamma_vec = B@x_vec
         out_tau_vec = tau_map_vec 
         
@@ -350,8 +370,6 @@ def assemble_A_re(freq_vec, tau_vec, epsilon, rbf_type):
             tau_vec: vector of timescales
             epsilon: shape factor 
             rbf_type: selected RBF type
-            flag1: nature of the run, i.e.i, Simple or BHT run
-            flag2: nature of the data, i.e., impedance or admittance, for the BHT run
        Output: 
             Approximation matrix A_re
     """    
@@ -402,8 +420,6 @@ def assemble_A_im(freq_vec, tau_vec, epsilon, rbf_type):
             tau_vec: vector of timescales
             epsilon: shape factor 
             rbf_type: selected RBF type
-            flag1: nature of the run, i.e.i, simple or BHT run
-            flag2: nature of the data, i.e., impedance or admittance, for the BHT run
        Output: 
             Approximation matrix A_im
     """ 
@@ -457,7 +473,6 @@ def assemble_M_1(tau_vec, epsilon, rbf_type):   # see (38) in [1]
             tau_vec: vector of timescales
             epsilon: shape factor 
             rbf_type: selected RBF type
-            flag: nature of the run, i.e.i, simple or BHT run
        Output: 
             Matrix M
     """
@@ -511,7 +526,6 @@ def assemble_M_2(tau_vec, epsilon, rbf_type):   # see (38) in [1]
             tau_vec: vector of timescales
             epsilon: shape factor 
             rbf_type: selected RBF type
-            flag: nature of the run, i.e.i, simple or BHT run
        Output: 
             Matrix M
     """ 
@@ -667,33 +681,27 @@ def optimal_lambda(A_re, A_im, Z_re, Z_im, M, data_used, induct_used, log_lambda
     
     # Generalized cross-validation (GCV) method
     if cv_type == 'GCV': 
-        res = minimize(param.compute_GCV, log_lambda_0, args=(A_re, A_im, Z_re, Z_im, M, data_used, induct_used), options={'disp': True, 'maxiter': 2000}, bounds = bnds, method = 'SLSQP')
-        print('GCV')
+        res = minimize(param.compute_GCV, log_lambda_0, args=(A_re, A_im, Z_re, Z_im, M, data_used, induct_used), options={'disp': False, 'maxiter': 2000}, bounds = bnds, method = 'SLSQP')
     
     # Modified generalized cross-validation (mGCV) method
     elif cv_type == 'mGCV': 
-        res = minimize(param.compute_mGCV, log_lambda_0, args=(A_re, A_im, Z_re, Z_im, M, data_used, induct_used), options={'disp': True, 'maxiter': 2000}, bounds = bnds, method = 'SLSQP')
-        print('mGCV')
+        res = minimize(param.compute_mGCV, log_lambda_0, args=(A_re, A_im, Z_re, Z_im, M, data_used, induct_used), options={'disp': False, 'maxiter': 2000}, bounds = bnds, method = 'SLSQP')
         
     # Robust generalized cross-validation (rGCV) method 
     elif cv_type == 'rGCV': 
-        res = minimize(param.compute_rGCV, log_lambda_0, args=(A_re, A_im, Z_re, Z_im, M, data_used, induct_used), options={'disp': True, 'maxiter': 2000}, bounds = bnds, method = 'SLSQP')
-        print('rGCV')  
+        res = minimize(param.compute_rGCV, log_lambda_0, args=(A_re, A_im, Z_re, Z_im, M, data_used, induct_used), options={'disp': False, 'maxiter': 2000}, bounds = bnds, method = 'SLSQP')
     
     # L-curve (LC) method
     elif cv_type == 'LC':
-        res = minimize(param.compute_LC, log_lambda_0, args=(A_re, A_im, Z_re, Z_im, M, data_used, induct_used), options={'disp': True, 'maxiter': 2000}, bounds = bnds, method = 'SLSQP')
-        print('LC')
+        res = minimize(param.compute_LC, log_lambda_0, args=(A_re, A_im, Z_re, Z_im, M, data_used, induct_used), options={'disp': False, 'maxiter': 2000}, bounds = bnds, method = 'SLSQP')
     
     # real-imaginary (re-im) discrepancy method
     elif cv_type == 're-im':
-        res = minimize(param.compute_re_im_cv, log_lambda_0, args=(A_re, A_im, Z_re, Z_im, M, data_used, induct_used), options={'disp': True, 'maxiter': 2000}, bounds = bnds, method = 'SLSQP')
-        print('re-im')
+        res = minimize(param.compute_re_im_cv, log_lambda_0, args=(A_re, A_im, Z_re, Z_im, M, data_used, induct_used), options={'disp': False, 'maxiter': 2000}, bounds = bnds, method = 'SLSQP')
         
     # k-fold cross-validation (kf) method
     elif cv_type == 'kf':  
-        res = minimize(param.compute_kf_cv, log_lambda_0, args=(A_re, A_im, Z_re, Z_im, M, data_used, induct_used), options={'disp': True, 'maxiter': 2000}, bounds = bnds, method = 'SLSQP')
-        print('kf') 
+        res = minimize(param.compute_kf_cv, log_lambda_0, args=(A_re, A_im, Z_re, Z_im, M, data_used, induct_used), options={'disp': False, 'maxiter': 2000}, bounds = bnds, method = 'SLSQP')
 
     lambda_value = exp(res.x)
 

@@ -6,3 +6,5 @@ scikit-learn
 PyQt5==5.15.9
 matplotlib==3.7.3
 pandas==1.5.3
+impedance==1.7.1
+pyimpspec

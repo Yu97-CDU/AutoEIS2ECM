@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+.ipynb_checkpoints/
+.vscode/
+.idea/
+
+results/*
+!results/.gitkeep
+
+*.log
+.DS_Store
+Thumbs.db

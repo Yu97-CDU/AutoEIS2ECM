@@ -1,9 +1,15 @@
 # -*- coding: utf-8 -*-
+# AutoEIS2ECM modification notice
+# Modifications copyright (c) 2026 Jiang Yu
+# Modified and maintained by: Jiang Yu <jiangyu@cdu.edu.cn>
+# Based on pyDRTtools: https://github.com/ciuccislab/pyDRTtools
+# Original author metadata below is retained unchanged.
+
 __authors__ = 'Francesco Ciucci, Ting Hei Wan, Adeleke Maradesa, Baptiste Py'
 __date__ = '28th June 2024'
 
 """
-This file stores all the functions that are shared by all three DRT methods, i.e., simple, Bayesian, and Bayesian Hilbert Transform.
+This file stores the EIS data object and the DRT routines used by AutoEIS2ECM.
 References: 
     [1] T. H. Wan, M. Saccoccio, C. Chen, F. Ciucci, Influence of the discretization methods on the distribution of relaxation times deconvolution: Implementing radial basis functions with DRTtools, Electrochimica Acta. 184 (2015) 483-499.
     [2] M. Saccoccio, T. H. Wan, C. Chen,F. Ciucci, Optimal regularization in distribution of relaxation times applied to electrochemical impedance spectroscopy: Ridge and lasso regression methods - A theoretical and experimental study, Electrochimica Acta. 147 (2014) 470-482.
@@ -13,28 +19,157 @@ References:
 
 # Maths and data related packages
 import numpy as np
-import sys
-from numpy import log, log10, sqrt
+import warnings
+from numpy import log, log10
 import pandas as pd
 from math import pi
 from scipy.optimize import differential_evolution, minimize
 from scipy.signal import find_peaks
 import matplotlib.pyplot as plt
-import importlib
 from cvxopt import matrix, solvers
 
 # pyDRTtools related package
 #
 from . import peak_analysis as peaks
-# from . import parameter_selection as param
 from . import basics
 from . import nearest_PD as nPD
-import importlib
-importlib.reload(basics)
-importlib.reload(peaks)
-# importlib.reload(param)
-#from . import deep_learning as deep
-import time 
+from .drt_constraints import (
+    DRT_BOUNDARY_AUTO,
+    DRT_SIGN_CONVENTIONAL,
+    DRT_SIGN_FREE,
+    DRT_SIGN_LOW_FREQUENCY_NONPOSITIVE,
+    DRT_SIGN_MODE_LABELS,
+    build_drt_inequality_constraints,
+    estimate_fourth_quadrant_boundary,
+    is_auto_drt_boundary,
+    normalize_drt_sign_mode,
+)
+
+solvers.options['show_progress'] = False
+
+
+def _resolve_drt_sign_settings(entry):
+    """Resolve v1.3 sign settings and an auditable data-driven boundary."""
+    sign_mode = getattr(entry, 'drt_sign_mode', None)
+    if sign_mode is None:
+        sign_mode = (
+            DRT_SIGN_LOW_FREQUENCY_NONPOSITIVE
+            if getattr(entry, 'allow_edrt', False)
+            else DRT_SIGN_CONVENTIONAL
+        )
+    sign_mode = normalize_drt_sign_mode(sign_mode)
+    boundary_requested = getattr(entry, 'negative_tau_start', DRT_BOUNDARY_AUTO)
+
+    if sign_mode == DRT_SIGN_LOW_FREQUENCY_NONPOSITIVE and is_auto_drt_boundary(boundary_requested):
+        boundary_metadata = estimate_fourth_quadrant_boundary(
+            entry.freq,
+            np.asarray(entry.Z_exp).imag,
+        )
+        negative_tau_start = boundary_metadata['negative_tau_start']
+    else:
+        # The cutoff is inactive in conventional/free-signed modes, but keeping
+        # a valid internal value preserves compatibility with the common QP
+        # constraint builder.
+        if is_auto_drt_boundary(boundary_requested):
+            negative_tau_start = 1.0
+            boundary_metadata = {
+                'boundary_source': 'not_applicable',
+                'boundary_requested': DRT_BOUNDARY_AUTO,
+                'crossover_frequency_hz': np.nan,
+                'terminal_fourth_quadrant_point_count': 0,
+            }
+        else:
+            negative_tau_start = float(boundary_requested)
+            if not np.isfinite(negative_tau_start) or negative_tau_start <= 0:
+                raise ValueError("negative_tau_start must be finite and greater than zero")
+            boundary_metadata = {
+                'boundary_source': 'manual_tau',
+                'boundary_requested': negative_tau_start,
+                'crossover_frequency_hz': float(1.0 / (2.0 * np.pi * negative_tau_start)),
+                'boundary_conversion': 'manual tau; characteristic frequency = 1 / (2*pi*tau)',
+                'terminal_fourth_quadrant_point_count': 0,
+            }
+    return sign_mode, negative_tau_start, boundary_metadata
+
+
+def _solve_drt_qp(H, c, entry, num_series_terms, rbf_type):
+    """Solve a DRT QP using the selected sign support."""
+    sign_mode, negative_tau_start, boundary_metadata = _resolve_drt_sign_settings(entry)
+    if rbf_type == 'PWL':
+        gamma_tau_vec = entry.tau
+    else:
+        gamma_tau_vec = entry.tau_fine
+    gamma_mapping = basics.assemble_gamma_mapping(
+        gamma_tau_vec, entry.tau, entry.epsilon, rbf_type
+    )
+    G_array, h_array, metadata = build_drt_inequality_constraints(
+        num_series_terms,
+        entry.tau,
+        sign_mode=sign_mode,
+        negative_tau_start=negative_tau_start,
+        gamma_mapping=gamma_mapping,
+        gamma_tau_vec=gamma_tau_vec,
+    )
+    metadata.update(boundary_metadata)
+    metadata['negative_tau_start'] = negative_tau_start
+    entry.drt_sign_mode = sign_mode
+    entry.negative_tau_start_requested = boundary_metadata['boundary_requested']
+    entry.negative_tau_start = negative_tau_start
+    entry.drt_constraint_metadata = metadata
+    entry.allow_edrt = sign_mode != DRT_SIGN_CONVENTIONAL
+
+    if G_array.shape[0] == 0:
+        sol = solvers.qp(matrix(H), matrix(c))
+    else:
+        sol = solvers.qp(matrix(H), matrix(c), matrix(G_array), matrix(h_array))
+    if sol.get('status') != 'optimal':
+        raise RuntimeError(f"DRT quadratic program did not converge: {sol.get('status')}")
+    return np.array(sol['x']).flatten()
+
+
+def _audit_reconstructed_gamma_sign(entry):
+    """Verify the plotted DRT obeys the selected hard sign constraints."""
+    gamma = np.asarray(entry.gamma, dtype=float).reshape(-1)
+    tau = np.asarray(entry.out_tau_vec, dtype=float).reshape(-1)
+    if gamma.size != tau.size:
+        raise RuntimeError("DRT sign audit failed: gamma and tau output sizes differ")
+
+    mode = entry.drt_sign_mode
+    cutoff = entry.negative_tau_start
+    max_abs_gamma = float(np.max(np.abs(gamma))) if gamma.size else 0.0
+    tolerance = 1e-12 + 1e-5 * max_abs_gamma
+    nonnegative_mask = np.zeros(gamma.size, dtype=bool)
+    nonpositive_mask = np.zeros(gamma.size, dtype=bool)
+
+    if mode == DRT_SIGN_CONVENTIONAL:
+        nonnegative_mask[:] = True
+    elif mode == DRT_SIGN_LOW_FREQUENCY_NONPOSITIVE:
+        nonpositive_mask = tau >= cutoff
+
+    nonnegative_violation = (
+        float(np.max(np.maximum(-gamma[nonnegative_mask], 0.0)))
+        if np.any(nonnegative_mask) else 0.0
+    )
+    nonpositive_violation = (
+        float(np.max(np.maximum(gamma[nonpositive_mask], 0.0)))
+        if np.any(nonpositive_mask) else 0.0
+    )
+    metadata = entry.drt_constraint_metadata
+    metadata['sign_audit_tolerance'] = tolerance
+    metadata['max_nonnegative_violation'] = nonnegative_violation
+    metadata['max_nonpositive_violation'] = nonpositive_violation
+
+    if nonnegative_violation > tolerance or nonpositive_violation > tolerance:
+        raise RuntimeError(
+            "DRT solver returned a curve outside the hard sign constraints: "
+            f"nonnegative violation={nonnegative_violation:.3e}, "
+            f"nonpositive violation={nonpositive_violation:.3e}, "
+            f"tolerance={tolerance:.3e}"
+        )
+
+    gamma[nonnegative_mask & (gamma < 0.0)] = 0.0
+    gamma[nonpositive_mask & (gamma > 0.0)] = 0.0
+    entry.gamma = gamma
 
 class EIS_object(object):
     
@@ -110,12 +245,6 @@ class EIS_object(object):
             y_min = 0
             y_max = max(self.upper_bound)
             
-        elif self.method == 'BHT':    
-            plt.semilogx(self.out_tau_vec, self.mu_gamma_fine_re, 'b', linewidth=1)
-            plt.semilogx(self.out_tau_vec, self.mu_gamma_fine_im, 'k', linewidth=1)
-            y_min = min(np.concatenate((self.mu_gamma_fine_re, self.mu_gamma_fine_im)))
-            y_max = max(np.concatenate((self.mu_gamma_fine_re, self.mu_gamma_fine_im)))
-        
         else:
             return
         
@@ -192,28 +321,13 @@ def simple_run(entry, rbf_type = 'Gaussian', data_used = 'Combined Re-Im Data', 
             else:
                 entry.lambda_value = basics.optimal_lambda(entry.A_re, entry.A_im, entry.b_re, entry.b_im, entry.M, data_used, induct_used, log_lambda_0, cv_type) 
                 
-            print('The value of the regularization parameter is', entry.lambda_value) # to check the value of lambda
-            
             # recover the DRT using cvxopt
             H_combined,c_combined = basics.quad_format_combined(entry.A_re, entry.A_im, entry.b_re, entry.b_im, entry.M, entry.lambda_value)
-            # enforce positivity constraint # N_RL
-            ## bound matrix
-            # --- 修改为支持 E-DRT 动态开关的代码 ---
-            G_mat = -np.identity(entry.b_re.shape[0] + N_RL)
-            # 如果界面的 entry 对象传递了 allow_edrt 标志为 True，则放开低频 (< 1Hz) 的非负约束
-            if getattr(entry, 'allow_edrt', False):
-                for idx, f_val in enumerate(entry.freq):
-                    if f_val < 1.0:
-                        G_mat[N_RL + idx, N_RL + idx] = 1.0  # 允许 x <= 0
-            
-            G = matrix(G_mat)
-            h = matrix(np.zeros(entry.b_re.shape[0] + N_RL))
-            # Formulate the quadratic programming problem
-            # Solve the quadratic programming problem
-            sol = solvers.qp(matrix(H_combined), matrix(c_combined),G,h)
-            x = np.array(sol['x']).flatten()
+            # v1.3: signed values are allowed by removing selected
+            # non-negativity constraints; no coefficient is forced negative.
+            x = _solve_drt_qp(H_combined, c_combined, entry, N_RL, rbf_type)
 
-            # prepare for HMC sampler, it will be used if needed
+            # prepare posterior quantities for optional uncertainty routines
             entry.mu_Z_re = entry.A_re@x
             entry.mu_Z_im = entry.A_im@x
             entry.res_re = entry.mu_Z_re-entry.b_re
@@ -246,26 +360,11 @@ def simple_run(entry, rbf_type = 'Gaussian', data_used = 'Combined Re-Im Data', 
             else:
                 entry.lambda_value = basics.optimal_lambda(entry.A_re, entry.A_im, entry.b_re, entry.b_im, entry.M, data_used, induct_used, log_lambda_0, cv_type) 
                 
-            print('The value of the regularization parameter is', entry.lambda_value) # to check the value of lambda
-            
             # recover the DRT using cvxopt
             H_combined,c_combined = basics.quad_format_combined(entry.A_re, entry.A_im, entry.b_re, entry.b_im, entry.M, entry.lambda_value)
-            # enforce positivity constraint # N_RL
-            ## bound matrix
-            # --- 修改为支持 E-DRT 动态开关的代码 ---
-            G_mat = -np.identity(entry.b_re.shape[0] + N_RL)
-            # 如果界面的 entry 对象传递了 allow_edrt 标志为 True，则放开低频 (< 1Hz) 的非负约束
-            if getattr(entry, 'allow_edrt', False):
-                for idx, f_val in enumerate(entry.freq):
-                    if f_val < 1.0:
-                        G_mat[N_RL + idx, N_RL + idx] = 1.0  # 允许 x <= 0
-            
-            G = matrix(G_mat)
-            h = matrix(np.zeros(entry.b_re.shape[0] + N_RL))
-            # Formulate the quadratic programming problem
-            # Solve the quadratic programming problem
-            sol = solvers.qp(matrix(H_combined), matrix(c_combined),G,h)
-            x = np.array(sol['x']).flatten()
+            # v1.3: signed values are allowed by removing selected
+            # non-negativity constraints; no coefficient is forced negative.
+            x = _solve_drt_qp(H_combined, c_combined, entry, N_RL, rbf_type)
 
             entry.mu_Z_re = entry.A_re@x
             entry.mu_Z_im = entry.A_im@x
@@ -299,20 +398,11 @@ def simple_run(entry, rbf_type = 'Gaussian', data_used = 'Combined Re-Im Data', 
             else:
                 entry.lambda_value = basics.optimal_lambda(entry.A_re, entry.A_im, entry.b_re, entry.b_im, entry.M, data_used, induct_used, log_lambda_0, cv_type) 
                 
-            print('The value of the regularization parameter is', entry.lambda_value) # to check the value of lambda
-            
             # recover the DRT using cvxopt
             H_im, c_im = basics.quad_format_separate(entry.A_im, entry.b_im, entry.M, entry.lambda_value)
-            # enforce positivity constraints
-            ## bound matrix
-            G = matrix(-np.identity(entry.b_im.shape[0]+N_RL))
-            h = matrix(np.zeros(entry.b_im.shape[0]+N_RL))
-            # Formulate the quadratic programming problem
-            # Solve the quadratic programming problem
-            sol = solvers.qp(matrix(H_im), matrix(c_im),G,h)
-            x = np.array(sol['x']).flatten()
+            x = _solve_drt_qp(H_im, c_im, entry, N_RL, rbf_type)
 
-            # prepare for HMC sampler
+            # prepare posterior quantities for optional uncertainty routines
             entry.mu_Z_re = entry.A_re@x
             entry.mu_Z_im = entry.A_im@x
             entry.res_re = entry.mu_Z_re-entry.b_re
@@ -345,23 +435,13 @@ def simple_run(entry, rbf_type = 'Gaussian', data_used = 'Combined Re-Im Data', 
             else:
                 entry.lambda_value = basics.optimal_lambda(entry.A_re, entry.A_im, entry.b_re, entry.b_im, entry.M, data_used, induct_used, log_lambda_0, cv_type) 
 
-            print('The value of the regularization parameter is', entry.lambda_value) # to check the value of lambda
-            
             # recover the DRT using cvxopt
             
             H_im, c_im = basics.quad_format_separate(entry.A_im, entry.b_im, entry.M, entry.lambda_value)
             #
-            # enforce positivity constraints
-            # bound matrix
-            G = matrix(-np.identity(entry.b_im.shape[0]+N_RL))
-            h = matrix(np.zeros(entry.b_im.shape[0]+N_RL))
-            # Formulate the quadratic programming problem
-            ##
-            # Solve the quadratic programming problem
-            sol = solvers.qp(matrix(H_im), matrix(c_im),G,h)
-            x = np.array(sol['x']).flatten()
+            x = _solve_drt_qp(H_im, c_im, entry, N_RL, rbf_type)
 
-            # prepare for HMC sampler
+            # prepare posterior quantities for optional uncertainty routines
             entry.mu_Z_re = entry.A_re@x
             entry.mu_Z_im = entry.A_im@x
             entry.res_re = entry.mu_Z_re-entry.b_re
@@ -393,30 +473,12 @@ def simple_run(entry, rbf_type = 'Gaussian', data_used = 'Combined Re-Im Data', 
         else:
             entry.lambda_value = basics.optimal_lambda(entry.A_re, entry.A_im, entry.b_re, entry.b_im, entry.M, data_used, induct_used, log_lambda_0, cv_type) 
 
-        print('The value of the regularization parameter is', entry.lambda_lambda) # to check the value of lambda
-        
         # recover the DRT using cvxopt 
         H_re,c_re = basics.quad_format_separate(entry.A_re, entry.b_re, entry.M, entry.lambda_value)
     
-        # enforce positivity constraints
-        # ## bound matrix
-        # --- 修改为支持 E-DRT 动态开关的代码 ---
-        G_mat = -np.identity(entry.b_re.shape[0] + N_RL)
-        # 如果界面的 entry 对象传递了 allow_edrt 标志为 True，则放开低频 (< 1Hz) 的非负约束
-        if getattr(entry, 'allow_edrt', False):
-            for idx, f_val in enumerate(entry.freq):
-                if f_val < 1.0:
-                    G_mat[N_RL + idx, N_RL + idx] = 1.0  # 允许 x <= 0
-            
-        G = matrix(G_mat)
-        h = matrix(np.zeros(entry.b_re.shape[0] + N_RL))
-        # Formulate the quadratic programming problem
-        ###
-        # Solve the quadratic programming problem
-        sol = solvers.qp(matrix(H_re), matrix(c_re),G,h)
-        x = np.array(sol['x']).flatten()
+        x = _solve_drt_qp(H_re, c_re, entry, N_RL, rbf_type)
 
-        # prepare for HMC sampler
+        # prepare posterior quantities for optional uncertainty routines
         entry.mu_Z_re = entry.A_re@x
         entry.mu_Z_im = entry.A_im@x       
         entry.res_re = entry.mu_Z_re-entry.b_re
@@ -452,6 +514,7 @@ def simple_run(entry, rbf_type = 'Gaussian', data_used = 'Combined Re-Im Data', 
         
     entry.x = x[N_RL:]
     entry.out_tau_vec, entry.gamma = basics.x_to_gamma(x[N_RL:], entry.tau_fine, entry.tau, entry.epsilon, rbf_type)
+    _audit_reconstructed_gamma_sign(entry)
     entry.N_RL = N_RL 
     entry.method = 'simple'
     
@@ -478,6 +541,12 @@ def Bayesian_run(entry, rbf_type = 'Gaussian', data_used = 'Combined Re-Im Data'
         NMC_sample: number of samples for the HMC sampler
     """
     
+    if 'HMC' not in globals():
+        raise RuntimeError(
+            "Bayesian_run requires the HMC sampler module, which is not bundled "
+            "with this AutoEIS2ECM build. The GUI workflow uses simple_run instead."
+        )
+
     simple_run(entry, rbf_type=rbf_type, data_used=data_used, induct_used = induct_used, 
                der_used=der_used, cv_type=cv_type, reg_param=reg_param, shape_control = shape_control, coeff=coeff) 
 
@@ -510,139 +579,6 @@ def Bayesian_run(entry, rbf_type = 'Gaussian', data_used = 'Combined Re-Im Data'
     
     entry.method = 'credit'
 
-    return entry
-
-# Hilbert run
-
-def BHT_run(entry, rbf_type = 'Gaussian', der_used = '1st order', shape_control = 'FWHM Coefficient', coeff = 0.5):
-    
-    """
-    This function enables to assess the compliance of an EIS spectrum to the Kramers-Kronig relations.
-    References: 
-       J. Liu, T. H. Wan, F. Ciucci, A Bayesian view on the Hilbert transform and the Kramers-Kronig transform of electrochemical impedance data: Probabilistic estimates and quality scores, Electrochimica Acta. 357 (2020) 136864.
-       F. Ciucci, The Gaussian process hilbert transform (GP-HT): Testing the consistency of electrochemical impedance spectroscopy data, Journal of the Electrochemical Society. 167-12 (2020) 126503.
-    Inputs:
-       entry: an EIS spectrum
-       rbf_type: discretization function
-       der_used: order of the derivative considered for the M matrix
-       shape_control: option for controlling the shape of the radial basis function (RBF) 
-       coeff: magnitude of the shape control           
-    """   
-    
-    omega_vec = 2*pi*entry.freq
-    N_freqs = entry.freq.shape[0]
-    N_taus = entry.tau.shape[0]
-    
-    # Step 1: construct the A matrix
-    entry.epsilon = basics.compute_epsilon(entry.freq, coeff, rbf_type, shape_control)
-    
-    A_re_temp = basics.assemble_A_re(entry.freq, entry.tau, entry.epsilon, rbf_type)
-    A_im_temp = basics.assemble_A_im(entry.freq, entry.tau, entry.epsilon, rbf_type)
-    
-    # add resistance column and inductance column to A_re and A_im
-    entry.A_re = np.append(np.ones([N_freqs,1]), A_re_temp, axis=1)
-    entry.A_im = np.append(omega_vec.reshape(N_freqs,1), A_im_temp, axis=1)
-    entry.A_H_re = A_re_temp
-    entry.A_H_im = A_im_temp  
-    entry.b_re = entry.Z_exp.real
-    entry.b_im = entry.Z_exp.imag
-    
-    # Step 2: construct the M matrix
-    if der_used == '1st order':
-        entry.M_temp = basics.assemble_M_1(entry.tau, entry.epsilon, rbf_type)
-    
-    elif der_used == '2nd order':
-        entry.M_temp = basics.assemble_M_2(entry.tau, entry.epsilon, rbf_type)
-    entry.M = np.zeros((N_taus+1, N_taus+1))
-    entry.M[1:,1:] = entry.M_temp 
-    
-    # Step 3: perform Hilbert transform estimation (try for "max_attempts" until no error occur for the HT_single_est)
-    max_attempts = 20 # number of attempt
-    for attempt in range(max_attempts):
-        try:
-            # generate a random initial guess for theta_0 in the range
-            theta_0 = 10**(6 * np.random.rand(3, 1) - 3)
-            # perform the Hilbert transform estimation for the real part of the impedance data
-            out_dict_real = BHT.HT_single_est(theta_0, entry.Z_exp.real, entry.A_re, entry.A_H_im, entry.M, N_freqs, N_taus)
-            # update theta_0 based on the result of the real part estimation
-            theta_0 = out_dict_real['theta']
-            # perform the Hilbert transform estimation for the imaginary part of the impedance data
-            out_dict_imag = BHT.HT_single_est(theta_0, entry.Z_exp.imag, entry.A_im, entry.A_H_re, entry.M, N_freqs, N_taus)
-
-            # exit the loop if both estimations are successful
-            break  
-        except Exception as e:
-            # print the error message and the attempt number if an error occurs
-            print(f'Error Occurred: {e}. Attempt {attempt + 1}/{max_attempts}. Trying another initial condition.')
-    else:
-        raise RuntimeError(f"Failed to execute successfully after {max_attempts} attempts.")
-    
-    # Step 4: score the EIS
-    entry.out_scores = BHT.EIS_score(theta_0, entry.freq, entry.Z_exp, out_dict_real, out_dict_imag, N_MC_samples=10000)
-    
-    # Step 5: display the bands and the Hilbert fitting of the real and the imaginary parts
-    
-    # Step 5.1: Real part
-    
-    # Step 5.1.1: Bayesian regression
-    entry.mu_Z_re = out_dict_real.get('mu_Z')
-    entry.cov_Z_re = np.diag(out_dict_real.get('Sigma_Z'))
-
-    entry.mu_R_inf = out_dict_real.get('mu_gamma')[0]
-    entry.cov_R_inf = np.diag(out_dict_real.get('Sigma_gamma'))[0]
-
-    # Step 5.1.2: DRT part
-    entry.mu_Z_DRT_re = out_dict_real.get('mu_Z_DRT')
-    entry.cov_Z_DRT_re = np.diag(out_dict_real.get('Sigma_Z_DRT'))
-
-    # Step 5.1.3: HT prediction
-    entry.mu_Z_H_im = out_dict_real.get('mu_Z_H')
-    entry.cov_Z_H_im = np.diag(out_dict_real.get('Sigma_Z_H'))
-
-    # Step 5.1.4: sigma_n estimation
-    entry.sigma_n_re = out_dict_real.get('theta')[0]
-
-    # Step 5.1.5: mu_gamma estimation
-    entry.mu_gamma_re = out_dict_real.get('mu_gamma')
-    entry.out_tau_vec,entry.mu_gamma_fine_re = basics.x_to_gamma(entry.mu_gamma_re[1:],entry.tau_fine,entry.tau, entry.epsilon, rbf_type)
-    
-    # Step 5.2: Imaginary part
-    
-    # Step 5.2.1: Bayesian regression
-    entry.mu_Z_im = out_dict_imag.get('mu_Z')
-    entry.cov_Z_im = np.diag(out_dict_imag.get('Sigma_Z'))
-
-    entry.mu_L_0 = out_dict_imag.get('mu_gamma')[0]
-    entry.cov_L_0 = np.diag(out_dict_imag.get('Sigma_gamma'))[0]
-
-    # Step 5.2.2: DRT part
-    entry.mu_Z_DRT_im = out_dict_imag.get('mu_Z_DRT')
-    entry.cov_Z_DRT_im = np.diag(out_dict_imag.get('Sigma_Z_DRT'))
-    
-    # Step 5.2.3: HT prediction
-    entry.mu_Z_H_re = out_dict_imag.get('mu_Z_H')
-    entry.cov_Z_H_re = np.diag(out_dict_imag.get('Sigma_Z_H'))
-
-    # Step 5.2.4: sigma_n estimation
-    entry.sigma_n_im = out_dict_imag.get('theta')[0]
-
-    # Step 5.2.5: mu_gamma estimation
-    entry.mu_gamma_im = out_dict_imag.get('mu_gamma')
-    entry.out_tau_vec,entry.mu_gamma_fine_im = basics.x_to_gamma(entry.mu_gamma_im[1:], entry.tau_fine, entry.tau, entry.epsilon, rbf_type)
-    
-    # Step 6: plot the fits
-    entry.mu_Z_H_re_agm = entry.mu_R_inf + entry.mu_Z_H_re
-    entry.band_re_agm = sqrt(entry.cov_R_inf + entry.cov_Z_H_re + entry.sigma_n_im**2)
-
-    entry.mu_Z_H_im_agm = omega_vec*entry.mu_L_0 + entry.mu_Z_H_im
-    entry.band_im_agm = sqrt((omega_vec**2)*entry.cov_L_0 + entry.cov_Z_H_im + entry.sigma_n_re**2)
-
-    # Step 7: residuals of the Hilbert DRT
-    entry.res_H_re = entry.mu_Z_H_re_agm-entry.b_re
-    entry.res_H_im = entry.mu_Z_H_im_agm-entry.b_im
-    
-    entry.method = 'BHT'    
-    
     return entry
 
 # For Peak Analysis
@@ -685,7 +621,7 @@ def peak_analysis(entry, rbf_type='Gaussian', data_used='Combined Re-Im Data', i
     num_peaks_found = len(peak_indices)
     
     if entry.N_peaks > num_peaks_found:
-        print(f"Warning: Adjusting N_peaks to {num_peaks_found}.")
+        warnings.warn(f"Adjusting N_peaks to {num_peaks_found}.", RuntimeWarning)
         entry.N_peaks = num_peaks_found
 
     # Set bounds for optimization

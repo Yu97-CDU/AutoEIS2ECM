@@ -1,21 +1,22 @@
+# AutoEIS2ECM modification notice
+# Modifications copyright (c) 2026 Jiang Yu
+# Modified and maintained by: Jiang Yu <jiangyu@cdu.edu.cn>
+# Based on pyDRTtools: https://github.com/ciuccislab/pyDRTtools
+# Original author metadata below is retained unchanged.
 
 __authors__ = 'Francesco Ciucci, Adeleke Maradesa, Baptiste Py, Ting Hei Wan, Mohammed B. Effat'
 
 __date__ = '10th April, 2024'
 
 import numpy as np
-import sys
 import cvxopt
 from numpy import exp
-from math import log
-from scipy.optimize import minimize
 from sklearn.model_selection import KFold
 from numpy.linalg import norm, cholesky
 from numpy import *
 from . import basics
 from . import nearest_PD as nPD
 #import basics
-print(sys.path)
 
 """
 References:
@@ -367,7 +368,6 @@ def compute_kf_cv(log_lambda, A_re, A_im, Z_re, Z_im, M, data_used, induct_used)
     for train_index, test_index in kf.split(Z_re):
         
         # step 1: preparation of the train and test sets
-        print("TRAIN:", train_index, "TEST:", test_index)
         A_re_train, A_re_test = A_re[train_index,:], A_re[test_index,:]
         A_im_train, A_im_test = A_im[train_index,:], A_im[test_index,:]        
         Z_re_train, Z_re_test = Z_re[train_index], Z_re[test_index]
@@ -478,5 +478,3 @@ def compute_LC(log_lambda, A_re, A_im, Z_re, Z_im, M, data_used, induct_used):
     LC_score = LC_num/LC_denom
     
     return -LC_score 
-
-
