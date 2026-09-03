@@ -2,7 +2,7 @@
 
 ## 声明
 
-本软件及说明文档的版权归作者所有。本说明对应 `v1_1` 版本界面与功能。
+本软件及说明文档的版权归作者所有。本说明对应 AutoEIS2ECM `v1.3` 界面、Windows 便携版及源码运行流程。
 
 ## 1. 软件简介
 
@@ -13,7 +13,8 @@
 - 导入 `.csv` / `.txt` 阻抗谱数据。
 - 运行 Kramers-Kronig（KK / Lin-KK）一致性检查。
 - 手动剔除或恢复异常 EIS 数据点。
-- 基于 Tikhonov 正则化计算 E-DRT。
+- 基于 Tikhonov 正则化计算全域非负 DRT、第四象限强约束 DRT 和自由符号诊断 E-DRT。
+- 自动识别最低频端连续第四象限区段及其边界。
 - 使用 GCV、mGCV、rGCV、LC 或自定义 `lambda` 选择正则化参数。
 - 自动识别容性峰和低频感性峰，提取峰面积、时间常数和 ZARC 形状因子。
 - 进行 `lambda` 灵敏度扫描，评估主峰稳定性。
@@ -21,20 +22,21 @@
 - 使用 CNLS 或 Differential Evolution（DE）进行 ECM 拟合。
 - 支持 DRT 峰约束模式：EIS-only、DRT `n/tau` 约束、DRT `n/tau` + 弱 `R` 面积保持。
 - 显示拟合后 ECM-DRT 分解，用于比较每个 ZARC 元件与 EIS-DRT 谱峰的对应关系。
+- 进行可配置初值分布、两种稳健性模式和 matched EIS-only 对照的 ECM 参数重复性测试。
 - 导出完整 CSV 结果，包括参数、约束设置、KK 指标、误差指标、剔除点、EIS 残差、DRT 曲线和 ECM-DRT 分解。
 
 典型应用对象包括燃料电池、锂离子电池、电解槽、超级电容和其他具有多时间尺度阻抗特征的电化学系统。
 
 ## 2. 软件安装与启动
 
-本版本提供 Windows 免安装运行方式。解压发布包后，在解压目录中运行 `AutoEIS2ECM.exe` 即可启动。
+Windows 版本以 `AutoEIS2ECM_v1.3_portable.zip` 便携压缩包发布。请将完整压缩包解压到本地可写目录，进入 `AutoEIS2ECM` 文件夹后双击 `AutoEIS2ECM.exe`。目标电脑无需安装 Python。
 
 <p align="center">
   <img src="fig_1.png" alt="图1 软件文件夹" />
 </p>
 <p align="center">图1 软件文件夹</p>
 
-注意：`AutoEIS2ECM.exe` 必须与 `_internal` 文件夹位于同一目录下，否则程序无法正常启动。
+注意：`AutoEIS2ECM.exe` 必须与 `_internal` 文件夹位于同一目录下，不能单独移动 exe，也不要直接在 ZIP 压缩包内运行。当前可执行文件尚未进行数字签名，首次启动时 Windows SmartScreen 可能要求用户确认。
 
 ## 3. 数据格式
 
@@ -57,7 +59,7 @@ frequency_Hz, Z_real, Z_imag
 <p align="center">
   <img src="fig_2.png" alt="图2 软件主界面" width="80%" />
 </p>
-<p align="center">图2 软件主界面</p>
+<p align="center">图2 AutoEIS2ECM v1.3 未导入数据时的主界面</p>
 
 主界面包含三个区域：
 
@@ -69,7 +71,7 @@ frequency_Hz, Z_real, Z_imag
 
 ### 5.1 导入 EIS 数据
 
-点击 `1. Import EIS Data (.csv/.txt)` 选择数据文件。导入成功后，软件会显示文件名和频率范围，并绘制原始 Nyquist 图。
+点击 `1. Import EIS Data (.csv/.txt)` 选择数据文件。导入成功后，软件会显示文件名和频率范围，并绘制原始 Nyquist 图。绘图区上方会持续显示输入文件的基本名称，后续 KK、DRT 和 ECM 重绘不会清除该标识。
 
 如果需要重新开始，点击 `Clear All` 清空当前数据、图像和拟合结果。
 
@@ -248,9 +250,44 @@ ECM 拟合完成后，点击 `Show ECM-DRT Decomposition`。程序会基于拟�
 
 该功能用于判断 ECM 拟合结果是否不仅拟合了 Nyquist 曲线，而且在 DRT 谱峰位置、宽度、面积和正负峰结构上与 EIS-DRT 保持一致。图例支持点击隐藏或显示单个 ECM-DRT 分量。
 
-### 5.9 导出结果
+### 5.9 运行 ECM 参数重复性测试
 
-点击 `5. Export Results (.csv)` 保存完整结果。默认保存路径为 `v1_1/results/EIS_Fit_Full_Results.csv`。
+`5. Repeatability Test` 仅在 `4. Run Exact ECM Fitting` 成功完成后启用。该功能评价已识别 ECM 参数对优化初值或 DRT 先验中心扰动的敏感性。除非另行分析相互独立的重复实验谱，否则这里的结果不等同于实验重复性。
+
+配置窗口会记录当前拟合方法和 DRT 约束模式。单次批量测试的默认设置为：
+
+- `Runs = 200`。
+- `Random seed = 42`，用于保证抽样可复现。
+- `Retries per failed run = 0`。
+- 主拟合采用 DRT 约束模式时，默认启用 `Matched EIS Only comparison`。当前方法和 EIS-only 基线将使用完全相同的抽样初值与优化器随机种子。
+
+正式运行 200 次之前，建议先用较小次数检查流程。DE 拟合以及 matched EIS-only 对照会明显增加总计算时间。
+
+每个参数均可选择启用扰动或保持固定，并可选择 `Fixed`、`Uniform`、`Normal` 或 `Log-uniform` 四种分布。标准 DRT 中心默认扰动为：`R` ±10%、`tau` ±0.10 log10 decade、`n` ±0.02；`R_ohm` 和 `L` 默认固定。`Reset to DRT Defaults` 可恢复这些设置，`Preview Initial Distributions` 可在拟合前查看 500 个样本的分布预览。
+
+两种测试模式回答不同问题：
+
+- `Initialization Robustness` 为默认模式。它只扰动优化器初值 `p0`，原始 DRT 先验中心、软先验和约束边界保持不变，用于检查同一 DRT 解释下能否收敛到一致的 ECM 参数。
+- `DRT Prior Robustness` 同时扰动 DRT 先验中心和 `p0`，用于评价 DRT 峰面积、位置和宽度估计变化造成的敏感性。两种模式不能作为同一种不确定度来源混合解释。
+
+每轮拟合都独立开始，不继承上一轮的最优结果。进度窗口支持取消，单轮失败不会终止整批测试。统计前，程序会按弛豫时间统一同号支路的顺序。结果窗口报告均值、中位数、标准差、变异系数、5%–95% 区间、相对主 ECM 拟合的偏差和稳定性等级，并为各参数提供直方图及箱线图。
+
+`Mean ± SD` 表示算法识别结果的离散程度，其中 SD 既不是均值标准误，也不是实验测量不确定度。分布不对称时，应结合 `Median [P5, P95]` 和 CV 共同解释。
+
+重复性结果还包括 ECM-DRT 峰形一致性指标。`Normalized full-curve error` 是有符号 EIS-DRT 与解析 ECM-DRT 曲线之间的归一化 L2 误差；容性/感性峰形误差分别评价正负区域；面积误差比较电阻贡献；dominant-tau shift 以 log10 decade 表示主峰位置差异。数值越接近 0，说明 ECM 越能保持当前计算 DRT 的峰形，但不能据此证明唯一物理机理。
+
+在结果窗口点击 `Export ZIP Package` 可生成一个重复性测试压缩包，其中可包括：
+
+- `repeatability_raw_runs.csv`：当前方法的所有逐次拟合结果。
+- `repeatability_report.csv`：测试元数据、初值设置、参数统计和失败记录。
+- `repeatability_eis_only_raw_runs.csv`：启用 matched 基线时的 EIS-only 逐次结果。
+- 300 dpi 结果图和 `README.txt`；后者记录数据文件名、测试模式、随机种子及成功/失败次数。
+
+重新导入数据、修改有效数据点、重新计算 DRT 或重新运行 ECM fitting，都会使此前的重复性结果失效。
+
+### 5.10 导出结果
+
+点击 `6. Export Results (.csv)` 保存完整结果。源码运行时，默认路径为脚本旁的 `results/EIS_Fit_Full_Results.csv`；便携版中的默认路径为 `AutoEIS2ECM/_internal/results/EIS_Fit_Full_Results.csv`。程序会在需要时创建该文件夹，也可通过保存窗口选择其他可写位置。
 
 导出的 CSV 包含以下主要部分：
 
@@ -275,26 +312,17 @@ ECM 拟合完成后，点击 `Show ECM-DRT Decomposition`。程序会基于拟�
 - **Section 1.7: Excluded Raw EIS Points**
   原始数据点、是否参与计算以及被剔除点记录。
 
+- **Section 1.8: ECM-DRT Shape Consistency**
+  有符号全曲线、容性和感性峰形误差，峰面积误差以及主峰时间常数偏移。ECM 拟合成功后导出该部分。
+
+- **Section 1.9: ECM Repeatability Summary**
+  运行次数、随机种子、测试模式、matched 基线状态、参数统计以及可选 EIS-only 基线摘要。仅在重复性测试完成后导出该部分。
+
 - **Section 2: EIS Curves & Residuals**
   实验 EIS、KK 拟合、E-DRT 重构、ECM 拟合以及各自残差。
 
 - **Section 3: DRT Curves**
   EIS-DRT 曲线、ECM-DRT 总和以及每个 ECM 元件对应的 DRT 分量。
-
-<p align="center">
-  <img src="fig_6.png" alt="图6-1 物理参数区导出数据" width="80%"/>
-</p>
-<p align="center">图6-1 物理参数区导出数据</p>
-
-<p align="center">
-  <img src="fig_7.png" alt="图6-2 阻抗谱曲线区导出数据" width="80%"/>
-</p>
-<p align="center">图6-2 阻抗谱曲线区导出数据</p>
-
-<p align="center">
-  <img src="fig_8.png" alt="图6-3 DRT 分布区导出数据" width="80%"/>
-</p>
-<p align="center">图6-3 DRT 分布区导出数据</p>
 
 ## 6. 图形结果说明
 
@@ -358,24 +386,4 @@ Yu Jiang, Lei Huang, Chuanyu Sun, et al. Automated Decoupling of Complex Electro
 - DRT 反演对频率范围、噪声水平和正则化参数敏感。
 - 低频感性支路为现象学描述，不应脱离工况直接赋予单一物理机理。
 - 手动剔除点会改变后续 DRT 和 ECM 结果，应在导出结果中保留剔除记录并在论文或报告中说明。
-# AutoEIS2ECM v1.3：ECM 参数重复性测试
-
-导入EIS文件后，右侧绘图区域顶部会持续显示当前数据文件名，例如`Data file: LR3RQ.csv`。该名称在KK、DRT和ECM重绘过程中保持不变，执行`Clear All`后恢复为`No data loaded`。
-
-重复性测试按钮仅在 `Run Exact ECM Fitting` 成功后启用。点击 `5. Repeatability Test` 后，可在独立参数窗口中审核和修改 DRT 初始值，并为每个 `R`、`tau`、`n` 参数选择固定值、均匀分布、正态分布或对数均匀分布，同时设置扰动幅度与上下界。
-
-每轮拟合均从独立抽样的初始参数开始，不继承上一轮的拟合结果。测试窗口显示执行进度并允许取消；单轮失败不会终止整批测试。完成后软件按弛豫时间统一支路顺序，报告均值、中位数、标准差、变异系数、5%–95%区间、相对主 ECM 拟合结果的偏差以及稳定性等级，并提供直方图和箱线图。
-
-结果窗口通过 `Export ZIP Package` 将结果统一导出为一个 ZIP 压缩包。包内的 `repeatability_raw_runs.csv` 保存逐次拟合数据；`repeatability_report.csv` 合并测试元数据、初始值配置、参数统计和失败记录。若启用 matched EIS Only comparison，仅额外生成 `repeatability_eis_only_raw_runs.csv`。压缩包还包括 300 dpi 图像和 `README.txt`，后者记录数据文件名、测试模式、随机种子和成功/失败次数。若随后重新导入数据、调整有效数据点、重新计算 DRT 或重新运行 ECM fitting，旧的重复性测试状态将失效。
-
-## ECM-DRT峰形一致性指标
-
-ECM拟合完成后，软件在相同的对数弛豫时间网格上比较E-DRT曲线与由拟合ZARC参数解析重构的ECM-DRT曲线。`Normalized full-curve error`表示整条有符号DRT曲线的归一化L2误差；`Capacitive/Inductive shape error`分别评价正峰与负峰；峰面积相对误差评价阻抗贡献的一致性；`dominant tau shift`以十进制数量级表示主峰位置偏移。上述指标越接近零，表示ECM参数越能保留计算所得DRT的峰面积、峰位和峰宽，但它们不等同于物理机理确定性。
-
-重复性结果中的`Mean ± SD`表示多组扰动初值下拟合参数的均值±标准差。例如`R1 = 0.325 ± 0.018 Ohm.cm2`中的`0.018`是算法识别离散程度，不是均值标准误，也不是实验测量不确定度。非对称分布还应结合`Median [P5, P95]`和CV共同解释。
-
-### 两种重复性测试模式
-
-`Initialization Robustness`为默认模式。软件固定原始DRT峰提取的先验中心、软先验和约束边界，只对优化器初值`p0`进行扰动，用于判断相同DRT约束下优化是否收敛到一致参数。`DRT Prior Robustness`则同时扰动DRT先验中心和优化初值，用于评价DRT峰面积、峰位或峰宽估计发生变化时的敏感性。两种结果不能混合作为同一种不确定度解释。
-
-标准默认扰动修改为：ZARC电阻±10%，弛豫时间±0.10 decade，指数`n`±0.02；`R_ohm`和`L`默认固定。勾选matched EIS Only comparison后，软件使用完全相同的抽样初值和优化器随机种子分别运行当前DRT约束模式与EIS Only模式，以保证稳定性比较公平。20%、0.30 decade和0.05应作为单独的强压力测试设置，而不是默认DRT不确定度。
+- 重复性统计仅表示单条导入谱下优化器/先验的敏感性；没有独立重复测量时，不应将其表述为实验重现性或测量不确定度。

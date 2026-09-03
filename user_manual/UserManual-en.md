@@ -2,7 +2,7 @@
 
 ## Notice
 
-The software and this manual are copyrighted by the authors. This manual describes the current `v1_1` interface and workflow.
+The software and this manual are copyrighted by the authors. This manual describes the AutoEIS2ECM `v1.3` interface, portable Windows release, and source-code workflow.
 
 ## 1. Software Overview
 
@@ -13,7 +13,8 @@ The current version supports:
 - Importing `.csv` and `.txt` EIS files.
 - Kramers-Kronig (KK / Lin-KK) validation.
 - Manual exclusion and restoration of abnormal EIS data points.
-- E-DRT reconstruction using Tikhonov regularization.
+- Conventional non-negative DRT, fourth-quadrant strong-constraint DRT, and free-signed diagnostic E-DRT reconstruction using Tikhonov regularization.
+- Automatic detection of the terminal low-frequency fourth-quadrant boundary.
 - Automatic regularization selection by GCV, mGCV, rGCV, LC, or user-defined `lambda`.
 - Automatic capacitive and low-frequency inductive peak detection.
 - Extraction of peak area, characteristic time constant, and ZARC shape factor.
@@ -22,20 +23,21 @@ The current version supports:
 - CNLS and Differential Evolution (DE) fitting.
 - DRT-constrained fitting modes: EIS-only, DRT `n/tau` constrained, and DRT `n/tau` plus weak `R`-area preservation.
 - ECM-DRT decomposition to compare fitted ZARC elements with the EIS-DRT spectrum.
+- ECM parameter repeatability tests with configurable initial-value distributions, two robustness modes, and a matched EIS-only comparison.
 - Comprehensive CSV export including parameters, constraints, KK metrics, fit diagnostics, excluded points, EIS residuals, DRT curves, and ECM-DRT components.
 
 Typical application targets include fuel cells, lithium-ion batteries, electrolyzers, supercapacitors, and other electrochemical systems with multi-time-scale impedance responses.
 
 ## 2. Installation and Startup
 
-The Windows release is provided as a portable package. Extract the release archive and run `AutoEIS2ECM.exe`.
+The Windows release is provided as `AutoEIS2ECM_v1.3_portable.zip`. Extract the complete archive to a writable local directory, open the `AutoEIS2ECM` folder, and run `AutoEIS2ECM.exe`. Python does not need to be installed on the target computer.
 
 <p align="center">
   <img src="fig_1.png" alt="Fig. 1 Software folder" />
 </p>
 <p align="center">Fig. 1 Software folder</p>
 
-Note: `AutoEIS2ECM.exe` must remain in the same directory as the `_internal` folder.
+Note: `AutoEIS2ECM.exe` must remain in the same directory as the `_internal` folder. Do not run the executable from inside the ZIP archive. Because the executable is currently unsigned, Windows SmartScreen may ask for confirmation on first launch.
 
 ## 3. Input Data Format
 
@@ -58,7 +60,7 @@ Requirements:
 <p align="center">
   <img src="fig_2.png" alt="Fig. 2 Main interface" width="80%" />
 </p>
-<p align="center">Fig. 2 Main interface</p>
+<p align="center">Fig. 2 AutoEIS2ECM v1.3 main interface before data import</p>
 
 The main window contains three functional areas:
 
@@ -70,7 +72,7 @@ The main window contains three functional areas:
 
 ### 5.1 Import EIS Data
 
-Click `1. Import EIS Data (.csv/.txt)` and select the input file. After import, the software displays the file name, frequency range, and raw Nyquist plot.
+Click `1. Import EIS Data (.csv/.txt)` and select the input file. After import, the software displays the file name, frequency range, and raw Nyquist plot. The banner above the plots retains the input basename through subsequent KK, DRT, and ECM redraws.
 
 Use `Clear All` to reset the current session.
 
@@ -244,9 +246,44 @@ After ECM fitting, click `Show ECM-DRT Decomposition`. The software computes the
 
 This view checks whether the final ECM is consistent with the DRT peak location, width, area, and positive/negative peak structure. Legend entries can be clicked to hide or show individual components.
 
-### 5.9 Export Results
+### 5.9 Run the ECM Parameter Repeatability Test
 
-Click `5. Export Results (.csv)`. The default output path is `v1_1/results/EIS_Fit_Full_Results.csv`.
+The `5. Repeatability Test` button becomes available only after `4. Run Exact ECM Fitting` finishes successfully. It evaluates how strongly the identified ECM parameters depend on sampled starting values or DRT-derived prior centers. It does not represent experimental repeatability unless independent experimental spectra are analyzed separately.
+
+The configuration dialog records the active fitting method and DRT constraint mode. Its run-level defaults are:
+
+- `Runs = 200`.
+- `Random seed = 42`, which makes the sampling reproducible.
+- `Retries per failed run = 0`.
+- `Matched EIS Only comparison` enabled by default when the main fit uses a DRT-constrained mode. This comparison uses the same sampled initial values and optimizer seeds for the selected method and the EIS-only baseline.
+
+For a quick workflow check, reduce the run count before launching a full 200-run analysis. DE fitting and matched EIS-only comparison can substantially increase execution time.
+
+Each parameter can be enabled or fixed and assigned one of four distributions: `Fixed`, `Uniform`, `Normal`, or `Log-uniform`. The standard DRT-centered defaults are `R` ±10%, `tau` ±0.10 log10 decade, and `n` ±0.02; `R_ohm` and `L` remain fixed by default. Use `Reset to DRT Defaults` to restore these settings and `Preview Initial Distributions` to inspect a 500-sample preview before fitting.
+
+Two test modes answer different questions:
+
+- `Initialization Robustness` is the default. It perturbs optimizer starting values `p0` while keeping the original DRT prior centers, soft priors, and bounds fixed. It tests whether one unchanged DRT interpretation converges to consistent ECM parameters.
+- `DRT Prior Robustness` perturbs both the DRT prior centers and `p0`. It tests sensitivity to uncertainty in DRT peak area, position, and width. Do not interpret the two modes as the same uncertainty source.
+
+Every run starts independently and never inherits the previous optimum. The progress dialog supports cancellation, and a failed run does not stop the batch. Like-signed branches are reordered by relaxation time before statistics are calculated. The results dialog reports the mean, median, standard deviation, coefficient of variation, 5th–95th percentile interval, bias from the main ECM fit, and a stability class, with histograms and box plots for individual parameters.
+
+`Mean ± SD` describes algorithmic identification spread. The SD is neither the standard error of the mean nor experimental measurement uncertainty. For asymmetric distributions, interpret it together with `Median [P5, P95]` and CV.
+
+The repeatability results also include ECM-DRT shape-consistency metrics. `Normalized full-curve error` is the normalized L2 error between the signed EIS-DRT and analytical ECM-DRT curves; capacitive and inductive shape errors treat the positive and negative regions separately; area errors compare resistance contributions; and dominant-tau shifts report peak-position differences in log10 decades. Values closer to zero indicate stronger consistency with the calculated DRT, but do not prove a unique physical mechanism.
+
+Select `Export ZIP Package` in the results dialog to create one repeatability archive. It can contain:
+
+- `repeatability_raw_runs.csv` for all selected-method runs.
+- `repeatability_report.csv` for test metadata, initial-value settings, parameter summaries, and failure records.
+- `repeatability_eis_only_raw_runs.csv` when the matched baseline is enabled.
+- 300 dpi result figures and a `README.txt` containing the data filename, test mode, random seed, and success/failure counts.
+
+Importing new data, changing included points, recomputing DRT, or rerunning ECM fitting invalidates the previous repeatability result.
+
+### 5.10 Export Results
+
+Click `6. Export Results (.csv)`. When running from source, the default path is `results/EIS_Fit_Full_Results.csv` beside the script. In the portable release, the default is `AutoEIS2ECM/_internal/results/EIS_Fit_Full_Results.csv`. The software creates the folder when required; use the save dialog to choose another writable location if preferred.
 
 The CSV contains:
 
@@ -271,26 +308,17 @@ The CSV contains:
 - **Section 1.7: Excluded Raw EIS Points**
   Original points and inclusion status.
 
+- **Section 1.8: ECM-DRT Shape Consistency**
+  Full signed-curve, capacitive, and inductive shape errors; peak-area errors; and dominant-peak time-constant shifts. This section is available after successful ECM fitting.
+
+- **Section 1.9: ECM Repeatability Summary**
+  Run counts, seed, test mode, matched-baseline status, parameter statistics, and optional EIS-only baseline summary. This section is exported only after a repeatability test has been completed.
+
 - **Section 2: EIS Curves & Residuals**
   Experimental EIS, KK fit, E-DRT reconstruction, ECM fit, and residuals.
 
 - **Section 3: DRT Curves**
   EIS-DRT, summed ECM-DRT, and individual ECM-DRT components.
-
-<p align="center">
-  <img src="fig_6.png" alt="Fig. 6-1 Physical parameter section" width="80%"/>
-</p>
-<p align="center">Fig. 6-1 Physical parameter section</p>
-
-<p align="center">
-  <img src="fig_7.png" alt="Fig. 6-2 Impedance spectra section" width="80%"/>
-</p>
-<p align="center">Fig. 6-2 Impedance spectra section</p>
-
-<p align="center">
-  <img src="fig_8.png" alt="Fig. 6-3 DRT distribution section" width="80%"/>
-</p>
-<p align="center">Fig. 6-3 DRT distribution section</p>
 
 ## 6. Plot Interpretation
 
@@ -354,24 +382,4 @@ Yu Jiang, Lei Huang, Chuanyu Sun, et al. Automated Decoupling of Complex Electro
 - DRT inversion remains sensitive to frequency range, noise level, and regularization.
 - Low-frequency inductive branches are phenomenological and should not be assigned to a single mechanism without supporting evidence.
 - Manual point exclusion changes downstream DRT and ECM results. Excluded points should be retained in exported results and reported when used in publications.
-# AutoEIS2ECM v1.3: ECM Parameter Repeatability Test
-
-After importing an EIS file, the top of the plot area persistently shows its basename, for example `Data file: LR3RQ.csv`. The banner remains visible through KK, DRT, and ECM redraws and returns to `No data loaded` after `Clear All`.
-
-The repeatability button is enabled only after `Run Exact ECM Fitting` finishes successfully. Select `5. Repeatability Test` to review or edit the DRT-derived starting values and assign a fixed, uniform, normal, or log-uniform perturbation rule, magnitude, and bounds to each `R`, `tau`, and `n` parameter.
-
-Every run starts independently from a newly sampled initial parameter set; it never inherits the previous run's optimum. The progress dialog supports cancellation, and an individual failure does not stop the batch. After fitting, like-signed branches are ordered by relaxation time before the software calculates the mean, median, standard deviation, coefficient of variation, 5th–95th percentile interval, bias from the main ECM fit, and a stability class. The results dialog provides a histogram and box plot for each parameter.
-
-`Export ZIP Package` creates one ZIP archive. `repeatability_raw_runs.csv` stores every selected-method run, while `repeatability_report.csv` combines test metadata, initial-value settings, parameter summaries, and failure records. A matched EIS Only comparison adds only `repeatability_eis_only_raw_runs.csv`. The package also contains 300 dpi plots and a `README.txt` recording the data filename, test mode, random seed, and success/failure counts. Importing new data, editing included points, recomputing DRT, or rerunning ECM fitting invalidates the previous repeatability state.
-
-## ECM-DRT shape-consistency metrics
-
-After ECM fitting, the software compares the E-DRT curve with the analytical ECM-DRT reconstruction on the same log-relaxation-time grid. `Normalized full-curve error` is the normalized L2 error of the signed curves; capacitive and inductive shape errors evaluate positive and negative peaks separately; area errors evaluate resistance-contribution consistency; and dominant-tau shifts report peak-position differences in log10 decades. Values closer to zero indicate stronger consistency with the calculated DRT, but do not prove a unique physical mechanism.
-
-`Mean ± SD` reports the mean fitted parameter and its standard deviation across perturbed initializations. For example, `R1 = 0.325 ± 0.018 Ohm.cm2` describes algorithmic identification spread. The SD is not the standard error of the mean and is not experimental measurement uncertainty. Use `Median [P5, P95]` and CV alongside it when distributions are asymmetric.
-
-### Two repeatability-test modes
-
-`Initialization Robustness` is the default. It keeps the original DRT prior centers, soft priors, and bounds fixed while perturbing optimizer p0 only, thereby testing convergence under one unchanged DRT interpretation. `DRT Prior Robustness` perturbs both the DRT prior centers and p0 to test sensitivity to uncertainty in peak area, position, and width. The two modes answer different questions and must not be interpreted as the same uncertainty source.
-
-The standard defaults are now R ±10%, tau ±0.10 decade, and n ±0.02; R_ohm and L remain fixed by default. When the matched EIS Only comparison is enabled, the selected DRT-constrained method and EIS Only method use exactly the same sampled p0 values and optimizer seeds. The previous 20%, 0.30-decade, and 0.05 settings should be treated as a separate stress test rather than the default DRT uncertainty.
+- Repeatability statistics quantify optimizer/prior sensitivity for one imported spectrum. They should not be reported as experimental reproducibility or measurement uncertainty without independent repeated measurements.
