@@ -73,6 +73,18 @@ Example:
 6309.6,0.1029,-0.0025
 ```
 
+## Example Datasets
+
+Open-source example EIS datasets are provided in [`examples/`](examples/) for immediate testing:
+
+| File | System Type | Points | Frequency Range | Suggested DRT Mode |
+| :--- | :--- | :---: | :---: | :--- |
+| [`Cambridge_state_V_25C01_C10.csv`](examples/Cambridge_state_V_25C01_C10.csv) | Lithium-ion battery (capacitive) | 60 | 20 kHz – 0.02 Hz | `Conventional DRT (gamma >= 0)` |
+| [`LIB_data.csv`](examples/LIB_data.csv) | Lithium-ion battery (capacitive) | 107 | 1 kHz – 0.005 Hz | `Conventional DRT (gamma >= 0)` |
+| [`FC1_EIS20A_postpola_T000.csv`](examples/FC1_EIS20A_postpola_T000.csv) | PEMFC at 20 A | 78 | 10 kHz – 0.05 Hz | `Fourth-Quadrant Strong Constraint` (`Auto`, 1 inductive peak) |
+| [`FC1_EIS70A_postpola_T348.csv`](examples/FC1_EIS70A_postpola_T348.csv) | PEMFC at 70 A | 78 | 10 kHz – 0.05 Hz | `Fourth-Quadrant Strong Constraint` (`Auto`, 1 inductive peak) |
+| [`FC1_EIS70A_postpola_T658.csv`](examples/FC1_EIS70A_postpola_T658.csv) | PEMFC at 70 A | 78 | 10 kHz – 0.05 Hz | `Fourth-Quadrant Strong Constraint` (`Auto`, 1 inductive peak) |
+
 ## Recommended Workflow
 
 1. Select `1. Import EIS Data (.csv/.txt)`.
@@ -166,7 +178,6 @@ The repeatability results dialog can export a ZIP containing raw runs, a combine
 
 - [English User Manual](user_manual/UserManual-en.md)
 - [中文用户手册](user_manual/UserManual-zh.md)
-- [DRT Theory](drt_theory.md)
 
 ## Tests
 
@@ -188,26 +199,30 @@ The current tests cover DRT sign constraints, automatic fourth-quadrant boundary
 
 ## Citation
 
-Suggested AutoEIS2ECM citation:
+If you use AutoEIS2ECM in your research, please cite:
 
-```text
-Yu Jiang, Lei Huang, Chuanyu Sun, et al. Automated Decoupling of Complex
-Electrochemical Impedance Spectra via an Extended Distribution of Relaxation
-Times for Physics-Informed Equivalent Circuit Modeling. Electrochimica Acta.
-(Preparing)
+> Jiang, Y., Huang, L., Sun, C., Liang, J., Song, P., Chen, G., & Xin, X. *Automated Decoupling of Complex Electrochemical Impedance Spectra via an Extended Distribution of Relaxation Times for Physics-Informed Equivalent Circuit Modeling*. (Manuscript under review)
+
+```bibtex
+@article{jiang2026autoeis2ecm,
+  title   = {Automated Decoupling of Complex Electrochemical Impedance Spectra via an Extended Distribution of Relaxation Times for Physics-Informed Equivalent Circuit Modeling},
+  author  = {Jiang, Yu and Huang, Lei and Sun, Chuanyu and Liang, Jianhong and Song, Pucha and Chen, Gang and Xin, Xiaojun},
+  year    = {2026},
+  note    = {Software available at https://github.com/Yu97-CDU/AutoEIS2ECM}
+}
 ```
-
-For the underlying DRT methodology, also cite the relevant original literature, including:
-
-1. Wan, T. H., Saccoccio, M., Chen, C., & Ciucci, F. (2015). Influence of the discretization methods on the distribution of relaxation times deconvolution: implementing radial basis functions with DRTtools. *Electrochimica Acta*, 184, 483–499. https://doi.org/10.1016/j.electacta.2015.09.097
-2. Maradesa, A., Py, B., Wan, T. H., Effat, M. B., & Ciucci, F. (2023). Selecting the Regularization Parameter in the Distribution of Relaxation Times. *Journal of The Electrochemical Society*, 170, 030502. https://doi.org/10.1149/1945-7111/acbca4
 
 ## Upstream Attribution
 
-AutoEIS2ECM builds on and extends the open-source pyDRTtools/DRTtools implementation. The `pyDRTtools` directory contains upstream-derived code together with AutoEIS2ECM-specific constraint, validation, fitting, diagnostic, and repeatability modules. Please retain the applicable copyright and license notices when redistributing or modifying the software.
+AutoEIS2ECM builds on and extends the open-source [pyDRTtools](https://github.com/ciuccislab/pyDRTtools) implementation (MIT License, Ciucci's Lab). The `pyDRTtools` directory contains upstream-derived discretization and regularization routines together with AutoEIS2ECM-specific constraint, validation, fitting, diagnostic, and repeatability modules. Please retain the applicable copyright and license notices when redistributing or modifying the software.
+
+Foundational upstream references for the underlying DRT discretization and regularization routines:
+
+- Wan, T. H., Saccoccio, M., Chen, C., & Ciucci, F. (2015). Influence of the discretization methods on the distribution of relaxation times deconvolution: implementing radial basis functions with DRTtools. *Electrochimica Acta*, 184, 483–499. https://doi.org/10.1016/j.electacta.2015.09.097
+- Maradesa, A., Py, B., Wan, T. H., Effat, M. B., & Ciucci, F. (2023). Selecting the Regularization Parameter in the Distribution of Relaxation Times. *Journal of The Electrochemical Society*, 170, 030502. https://doi.org/10.1149/1945-7111/acbca4
 
 ## License and Support
 
 The repository is distributed under the [MIT License](LICENSE).
 
-For AutoEIS2ECM questions or bug reports, use the repository's [GitHub Issues](https://github.com/Yu97-CDU/AutoEIS2ECM/issues) page and include the software version, input-data format, selected settings, and the complete error message.
+For AutoEIS2ECM questions or bug reports, please open an issue on [GitHub Issues](https://github.com/Yu97-CDU/AutoEIS2ECM/issues) (including the software version, input-data format, selected settings, and complete error message) or contact Yu Jiang (`jiangyu@cdu.edu.cn`, Chengdu University).
