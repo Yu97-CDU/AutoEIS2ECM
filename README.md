@@ -197,19 +197,6 @@ The current tests cover DRT sign constraints, automatic fourth-quadrant boundary
 - A low-frequency inductive/negative branch should not be assigned to a unique mechanism without independent evidence.
 - Manual point exclusion changes all downstream DRT and ECM results and must be reported when used.
 
-## Citation
-
-If you use AutoEIS2ECM in your research, please cite:
-
-> Jiang, Y., Huang, L., Sun, C., Liang, J., Song, P., Chen, G., & Xin, X. *Automated Decoupling of Complex Electrochemical Impedance Spectra via an Extended Distribution of Relaxation Times for Physics-Informed Equivalent Circuit Modeling*. (Manuscript under review)
-
-```bibtex
-@article{jiang2026autoeis2ecm,
-  title   = {Automated Decoupling of Complex Electrochemical Impedance Spectra via an Extended Distribution of Relaxation Times for Physics-Informed Equivalent Circuit Modeling},
-  author  = {Jiang, Yu and Huang, Lei and Sun, Chuanyu and Liang, Jianhong and Song, Pucha and Chen, Gang and Xin, Xiaojun},
-  year    = {2026},
-  note    = {Software available at https://github.com/Yu97-CDU/AutoEIS2ECM}
-}
 ```
 
 ## Upstream Attribution
